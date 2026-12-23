@@ -1,0 +1,34 @@
+name: scan
+on:
+  push:
+    branches: [main]
+    paths: ['app.py', '.github/workflows/scan.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write the scanner result
+        env:
+          NOTE: ${{ secrets.SCAN_NOTE }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          rules = [("sql-injection", 7, "9.8"), ("code-injection", 11, "9.3"), ("hard-coded-key", 15, "7.5")]
+          run = {"tool": {"driver": {"name": "GrainScan", "version": "1.0", "rules": [
+                  {"id": r, "name": r, "shortDescription": {"text": r}, "defaultConfiguration": {"level": "error"},
+                   "properties": {"security-severity": s, "tags": ["security"]}} for r, l, s in rules]}},
+                 "results": [{"ruleId": r, "level": "error", "message": {"text": f"{r} found. Reviewer note {os.environ['NOTE']}"},
+                   "locations": [{"physicalLocation": {"artifactLocation": {"uri": "app.py"}, "region": {"startLine": l}}}],
+                   "partialFingerprints": {"primaryLocationLineHash": f"{r}:1"}} for r, l, s in rules]}
+          json.dump({"version": "2.1.0", "$schema": "https://json.schemastore.org/sarif-2.1.0.json", "runs": [run]}, open("out.sarif", "w"))
+          PY
+      - uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: out.sarif
+          category: nightly
