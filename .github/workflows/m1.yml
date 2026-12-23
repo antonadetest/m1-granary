@@ -1,4 +1,4 @@
-# linked
+# inherit
 name: m1-probe
 on:
   pull_request:
