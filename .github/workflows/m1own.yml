@@ -1,0 +1,46 @@
+name: m1-own
+on:
+  push:
+    paths: ['.github/workflows/m1own.yml']
+permissions: {contents: read, issues: read}
+jobs:
+  own:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      GH_TOKEN: ${{ github.token }}
+      A: https://api.github.com/repos/${{ github.repository }}
+    steps:
+      - run: |
+          cat > p.py <<'PYEOF'
+          import json, os, gzip, base64, urllib.request, urllib.error, time, hashlib
+          A, T = os.environ['A'], os.environ['GH_TOKEN']
+          def call(m, u, b=None, tok=T, raw=None, h={}):
+              u = u if u.startswith('http') else A + u
+              H = {'Authorization': 'Bearer ' + tok, 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json', 'User-Agent': 'm1-probe', **h}
+              if tok is None: H.pop('Authorization')
+              r = urllib.request.Request(u, method=m, data=raw if raw is not None else (json.dumps(b).encode() if b is not None else None), headers=H)
+              try:
+                  with urllib.request.urlopen(r, timeout=40) as x:
+                      t = x.read().decode('utf-8', 'replace')
+                      try: return x.status, json.loads(t or '{}')
+                      except ValueError: return x.status, t
+              except urllib.error.HTTPError as e:
+                  t = e.read().decode('utf-8', 'replace')
+                  try: return e.code, json.loads(t).get('message', t)[:200]
+                  except Exception: return e.code, t[:200]
+          def note(title, text): print('::notice title=%s::%s' % (title, str(text).replace('%', '%25').replace('\n', ' ')[:3500]))
+          Z = lambda s: base64.b64encode(gzip.compress(s.encode())).decode()
+
+          V = 'https://api.github.com/repos/antonadeyang2/m1-granary'
+          s, d = call('GET', V + '/issues/3/issue-field-values'); note('own repository token, field values', (s, str(d)[:600][::-1]))
+          q = 'query{repository(owner:"antonadeyang2",name:"m1-granary"){viewerPermission viewerCanSeeIssueFields issue(number:3){title issueFieldValues(first:5){nodes{__typename ... on IssueFieldTextValue{value}}}}}}'
+          s, d = call('POST', 'https://api.github.com/graphql', {'query': q}); note('own repository token, graphql', (s, json.dumps(d)[:600][::-1]))
+          out = []
+          for p in ('', '/issues/3', '/code-scanning/alerts', '/dependabot/alerts', '/collaborators', '/planning-statuses', '/security-advisories', '/issues/3/suggestions'):
+              s, d = call('GET', V + p); out.append((p, s, len(d) if isinstance(d, list) else str(d)[:60] if s != 200 else 'ok'))
+          note('own repository token, other reads', out)
+          s, d = call('GET', V + '/issues/3/issue-field-values', tok='x', h={'Authorization': ''}); note('no token', (s, d))
+          note('where', (os.environ['GITHUB_REPOSITORY'], os.environ['GITHUB_EVENT_NAME'], os.environ['GITHUB_ACTOR']))
+          PYEOF
+          python3 p.py
