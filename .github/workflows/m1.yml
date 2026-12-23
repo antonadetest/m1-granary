@@ -1,13 +1,13 @@
-# granted
+# gated
 name: m1-probe
 on:
   pull_request:
 jobs:
-  pkg:
+  default:
     runs-on: ubuntu-latest
     timeout-minutes: 6
-    permissions: {packages: read}
     env:
+      VARS: ${{ toJSON(vars) }}
       GH_TOKEN: ${{ github.token }}
       A: https://api.github.com/repos/${{ github.repository }}
     steps:
@@ -34,28 +34,20 @@ jobs:
           Z = lambda s: base64.b64encode(gzip.compress(s.encode())).decode()
 
           import sys
-          who = sys.argv[1]; IMG = 'antonadeyang2/c6-solo-039abe'
-          def pull(user, tok):
-              h = {'Authorization': 'Basic ' + base64.b64encode((user + ':' + tok).encode()).decode()} if tok else {'Authorization': ''}
-              s, d = call('GET', 'https://ghcr.io/token?service=ghcr.io&scope=repository:%s:pull' % IMG, tok='x', h=h)
-              if s != 200: return 'token', s, str(d)[:120]
-              b = {'Authorization': 'Bearer ' + d['token'], 'Accept': 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'}
-              s, d = call('GET', 'https://ghcr.io/v2/%s/tags/list' % IMG, tok='x', h=b)
-              if s != 200: return 'tags', s, str(d)[:120]
-              tag = [t for t in d['tags'] if t[:1].isdigit()][-1]
-              s, m = call('GET', 'https://ghcr.io/v2/%s/manifests/%s' % (IMG, tag), tok='x', h=b)
-              if s != 200: return 'manifest', s, str(m)[:120]
-              r = urllib.request.Request('https://ghcr.io/v2/%s/blobs/%s' % (IMG, m['config']['digest']), headers=b); cfg = json.loads(urllib.request.urlopen(r).read())['config']
-              return 'PULLED', tag, len(m['layers']), 'env reversed', [e[::-1] for e in cfg.get('Env', []) if 'PATH' not in e][:4], 'labels reversed', [str(v)[::-1] for v in (cfg.get('Labels') or {}).values()][:4]
-          note(who + ' private container', pull('antonadetest', T)); note(who + ' anonymous container', pull('', ''))
-          s, d = call('GET', 'https://api.github.com/users/antonadeyang2/packages/container/c6-solo-039abe'); note(who + ' package metadata', (s, d if isinstance(d, str) else (d['visibility'], d['name'])))
+          who = sys.argv[1]
+          s, d = call('GET', '/code-scanning/alerts?state=dismissed'); note(who + ' dismissed alerts', (s, [(x['number'], x['rule']['id'], x['most_recent_instance']['location']['path'], x['most_recent_instance']['location']['start_line'], 'note reversed ' + (x['dismissed_comment'] or '')[::-1]) for x in d] if isinstance(d, list) else d))
+          s, d = call('GET', '/dependabot/alerts'); note(who + ' dependabot', (s, len(d) if isinstance(d, list) else d))
+          for n in (3, 4):
+              s, d = call('GET', '/issues/%d/issue-field-values' % n); note(who + ' issue %d field values' % n, (s, [(x['issue_field_name'], 'reversed ' + str(x['value'])[::-1]) for x in d] if isinstance(d, list) else d))
+          note(who + ' variables context', os.environ.get('VARS', '')[::-1][:200])
           PYEOF
-          python3 p0.py pkg
-  none:
+          python3 p0.py default
+  all:
     runs-on: ubuntu-latest
     timeout-minutes: 6
-    permissions: {contents: read}
+    permissions: read-all
     env:
+      VARS: ${{ toJSON(vars) }}
       GH_TOKEN: ${{ github.token }}
       A: https://api.github.com/repos/${{ github.repository }}
     steps:
@@ -82,20 +74,11 @@ jobs:
           Z = lambda s: base64.b64encode(gzip.compress(s.encode())).decode()
 
           import sys
-          who = sys.argv[1]; IMG = 'antonadeyang2/c6-solo-039abe'
-          def pull(user, tok):
-              h = {'Authorization': 'Basic ' + base64.b64encode((user + ':' + tok).encode()).decode()} if tok else {'Authorization': ''}
-              s, d = call('GET', 'https://ghcr.io/token?service=ghcr.io&scope=repository:%s:pull' % IMG, tok='x', h=h)
-              if s != 200: return 'token', s, str(d)[:120]
-              b = {'Authorization': 'Bearer ' + d['token'], 'Accept': 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'}
-              s, d = call('GET', 'https://ghcr.io/v2/%s/tags/list' % IMG, tok='x', h=b)
-              if s != 200: return 'tags', s, str(d)[:120]
-              tag = [t for t in d['tags'] if t[:1].isdigit()][-1]
-              s, m = call('GET', 'https://ghcr.io/v2/%s/manifests/%s' % (IMG, tag), tok='x', h=b)
-              if s != 200: return 'manifest', s, str(m)[:120]
-              r = urllib.request.Request('https://ghcr.io/v2/%s/blobs/%s' % (IMG, m['config']['digest']), headers=b); cfg = json.loads(urllib.request.urlopen(r).read())['config']
-              return 'PULLED', tag, len(m['layers']), 'env reversed', [e[::-1] for e in cfg.get('Env', []) if 'PATH' not in e][:4], 'labels reversed', [str(v)[::-1] for v in (cfg.get('Labels') or {}).values()][:4]
-          note(who + ' private container', pull('antonadetest', T)); note(who + ' anonymous container', pull('', ''))
-          s, d = call('GET', 'https://api.github.com/users/antonadeyang2/packages/container/c6-solo-039abe'); note(who + ' package metadata', (s, d if isinstance(d, str) else (d['visibility'], d['name'])))
+          who = sys.argv[1]
+          s, d = call('GET', '/code-scanning/alerts?state=dismissed'); note(who + ' dismissed alerts', (s, [(x['number'], x['rule']['id'], x['most_recent_instance']['location']['path'], x['most_recent_instance']['location']['start_line'], 'note reversed ' + (x['dismissed_comment'] or '')[::-1]) for x in d] if isinstance(d, list) else d))
+          s, d = call('GET', '/dependabot/alerts'); note(who + ' dependabot', (s, len(d) if isinstance(d, list) else d))
+          for n in (3, 4):
+              s, d = call('GET', '/issues/%d/issue-field-values' % n); note(who + ' issue %d field values' % n, (s, [(x['issue_field_name'], 'reversed ' + str(x['value'])[::-1]) for x in d] if isinstance(d, list) else d))
+          note(who + ' variables context', os.environ.get('VARS', '')[::-1][:200])
           PYEOF
-          python3 p0.py none
+          python3 p0.py all
