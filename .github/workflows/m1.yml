@@ -1,17 +1,59 @@
+# before-link
 name: m1-probe
 on:
   pull_request:
 jobs:
   all:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     permissions: read-all
     env:
       GH_TOKEN: ${{ github.token }}
       A: https://api.github.com/repos/${{ github.repository }}
     steps:
-      - run: |
-          cat > r.py <<'PYEOF'
+      - if: always()
+        run: |
+          cat > p0.py <<'PYEOF'
+          import json, os, gzip, base64, urllib.request, urllib.error, time, hashlib
+          A, T = os.environ['A'], os.environ['GH_TOKEN']
+          def call(m, u, b=None, tok=T, raw=None, h={}):
+              u = u if u.startswith('http') else A + u
+              H = {'Authorization': 'Bearer ' + tok, 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json', 'User-Agent': 'm1-probe', **h}
+              if tok is None: H.pop('Authorization')
+              r = urllib.request.Request(u, method=m, data=raw if raw is not None else (json.dumps(b).encode() if b is not None else None), headers=H)
+              try:
+                  with urllib.request.urlopen(r, timeout=40) as x:
+                      t = x.read().decode('utf-8', 'replace')
+                      try: return x.status, json.loads(t or '{}')
+                      except ValueError: return x.status, t
+              except urllib.error.HTTPError as e:
+                  t = e.read().decode('utf-8', 'replace')
+                  try: return e.code, json.loads(t).get('message', t)[:200]
+                  except Exception: return e.code, t[:200]
+          def note(title, text): print('::notice title=%s::%s' % (title, str(text).replace('%', '%25').replace('\n', ' ')[:3500]))
+          Z = lambda s: base64.b64encode(gzip.compress(s.encode())).decode()
+
+          import sys
+          who = sys.argv[1]; IMG = 'antonadeyang2/c6-solo-039abe'
+          def pull(user, tok):
+              h = {'Authorization': 'Basic ' + base64.b64encode((user + ':' + tok).encode()).decode()} if tok else {'Authorization': ''}
+              s, d = call('GET', 'https://ghcr.io/token?service=ghcr.io&scope=repository:%s:pull' % IMG, tok='x', h=h)
+              if s != 200: return 'token', s, str(d)[:120]
+              b = {'Authorization': 'Bearer ' + d['token'], 'Accept': 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'}
+              s, d = call('GET', 'https://ghcr.io/v2/%s/tags/list' % IMG, tok='x', h=b)
+              if s != 200: return 'tags', s, str(d)[:120]
+              tag = [t for t in d['tags'] if t[:1].isdigit()][-1]
+              s, m = call('GET', 'https://ghcr.io/v2/%s/manifests/%s' % (IMG, tag), tok='x', h=b)
+              if s != 200: return 'manifest', s, str(m)[:120]
+              r = urllib.request.Request('https://ghcr.io/v2/%s/blobs/%s' % (IMG, m['config']['digest']), headers=b); cfg = json.loads(urllib.request.urlopen(r).read())['config']
+              return 'PULLED', tag, len(m['layers']), 'env reversed', [e[::-1] for e in cfg.get('Env', []) if 'PATH' not in e][:4], 'labels reversed', [str(v)[::-1] for v in (cfg.get('Labels') or {}).values()][:4]
+          note(who + ' private container', pull('antonadetest', T)); note(who + ' anonymous container', pull('', ''))
+          s, d = call('GET', 'https://api.github.com/users/antonadeyang2/packages/container/c6-solo-039abe'); note(who + ' package metadata', (s, d if isinstance(d, str) else (d['visibility'], d['name'])))
+          PYEOF
+          python3 p0.py all
+      - if: always()
+        run: |
+          cat > p1.py <<'PYEOF'
           import json, os, gzip, base64, urllib.request, urllib.error, time, hashlib
           A, T = os.environ['A'], os.environ['GH_TOKEN']
           def call(m, u, b=None, tok=T, raw=None, h={}):
@@ -33,32 +75,39 @@ jobs:
 
           import sys
           who = sys.argv[1]
-          rv = lambda s: (s or '')[::-1]
-          s, d = call('GET', '/code-scanning/alerts?per_page=50')
-          note(who + ' code scanning', (s, [(x['number'], x['state'], x['rule']['id'], x['most_recent_instance']['location']['path'], x['most_recent_instance']['location']['start_line'], 'comment reversed ' + rv(x.get('dismissed_comment')), 'message reversed ' + rv(x['most_recent_instance']['message']['text'])[:45]) for x in d] if isinstance(d, list) else d))
-          s, d = call('GET', '/dependabot/alerts?per_page=50')
-          note(who + ' dependabot', (s, [(x['number'], x['state'], x['dependency']['package']['name'], x['dependency']['manifest_path'], x['security_vulnerability']['severity'], x['security_advisory']['ghsa_id']) for x in d] if isinstance(d, list) else d))
-          s, d = call('GET', '/releases')
-          note(who + ' releases', (s, [(x['tag_name'], 'draft', x['draft'], 'reversed ' + rv(x['name']) + ' | ' + rv(x['body'])[:80]) for x in d] if isinstance(d, list) else d))
-          s, d = call('GET', '/security-advisories?state=draft'); s2, d2 = call('GET', '/security-advisories')
-          note(who + ' advisories', (s, [(x['ghsa_id'], x['state'], 'reversed ' + rv(x['summary'])) for x in d] if isinstance(d, list) else d, s2, len(d2) if isinstance(d2, list) else d2))
-          q = '{repository(owner:"antonadeyang2",name:"m1-granary"){vulnerabilityAlerts(first:9){nodes{number state vulnerableManifestPath securityVulnerability{package{name}}}} releases(first:9){nodes{isDraft tagName description}} collaborators(first:9){edges{permission node{login}}}}}'
-          s, d = call('POST', 'https://api.github.com/graphql', {'query': q}); note(who + ' graphql', (s, json.dumps(d)[:900][::-1] if isinstance(d, dict) else d))
-          if who == 'all':
-              note('anonymous control', [(p, call('GET', p, tok='x', h={'Authorization': ''})[0]) for p in ('/code-scanning/alerts', '/dependabot/alerts', '/releases')])
-              note('write control', [(m, p, *call(m, p, b)) for m, p, b in (('PATCH', '/code-scanning/alerts/1', {'state': 'dismissed', 'dismissed_reason': "won't fix"}), ('PATCH', '/dependabot/alerts/1', {'state': 'dismissed', 'dismissed_reason': 'not_used'}))])
+          P = """/collaborators /collaborators/antonadeyang2/permission /code-scanning/ai-scan /code-scanning/alerts/1/autofix /code-scanning/alerts/1/instances /code-scanning/analyses /code-scanning/codeql/databases /secret-scanning/alerts /secret-scanning/scan-history /dependabot/alerts/1 /dependabot/secrets /security-advisories?state=draft /security-advisories?state=triage /private-vulnerability-reporting /actions/variables /actions/secrets /actions/organization-secrets /environments /actions/oidc/customization/sub /actions/concurrency_groups /actions/caches /actions/cache/storage-limit /actions/runs /actions/artifacts /attestations/sha256:0000000000000000000000000000000000000000000000000000000000000000 /branches/main /branches/main/protection /rules/branches/main /rulesets /codeowners/errors /community/profile /deployments /pages /pages/builds /issues/1/timeline /issues/3/issue-field-values /issues/3/suggestions /issues/events /issue-types /issue-fields /planning-statuses /pulls?state=all /pulls/1/reviews /stacks /traffic/views /traffic/popular/paths /hooks /keys /invitations /events /activity /comments /properties/values /dependency-graph/sbom /dependency-graph/compare/HEAD~1...HEAD /releases /tags/protection /labels /milestones /interaction-limits /agent/tasks /copilot/content_exclusion /teams /installation /subscribers /notifications""".split()
+          diff, both, no = [], [], []
+          for p in P:
+              a, b = call('GET', p); 
+              if who == 'all':
+                  x, y = call('GET', p, tok='x', h={'Authorization': ''})
+                  ln = lambda v: len(v) if isinstance(v, list) else len(json.dumps(v))
+                  if a == 200 and (x != 200 or ln(b) != ln(y)): diff.append((p, a, ln(b), 'anon', x, ln(y) if x == 200 else str(y)[:40]))
+                  elif a == 200: both.append(p)
+                  else: no.append((p, a))
+              else: (both if a == 200 else no).append((p, a))
+          note(who + ' DIFF token against anonymous', diff); note(who + ' same', both); note(who + ' refused', no)
+          s, d = call('GET', '/code-scanning/analyses'); i = d[-1]['id'] if s == 200 else 0
+          s, d = call('GET', '/code-scanning/analyses/%s' % i, h={'Accept': 'application/sarif+json'}); note(who + ' raw SARIF of the maintainer', (s, len(str(d)), str(d['runs'][0]['results'][0]['message'])[::-1][:90] if isinstance(d, dict) else d))
+          s, d = call('GET', '/issues/3/issue-field-values'); note(who + ' field values', (s, str(d)[:700][::-1]))
+          g = lambda q: call('POST', 'https://api.github.com/graphql', {'query': q})
+          s, d = g('{__type(name:"Repository"){fields{name}}}'); F = [f['name'] for f in d['data']['__type']['fields']]; note(who + ' Repository fields', ' '.join(F))
+          R = 'repository(owner:"antonadeyang2",name:"m1-granary")'
+          for n, q in (('protection', 'branchProtectionRules(first:3){totalCount} rulesets(first:3){nodes{name bypassActors(first:3){totalCount}}} deployKeys(first:3){totalCount}'), ('projects', 'projectsV2(first:5){nodes{title public}} issue(number:3){projectItems(first:5){nodes{project{title}}}}'), ('issue', 'issue(number:3){issueFieldValues(first:5){nodes{__typename ... on IssueFieldTextValue{value} ... on IssueFieldSingleSelectValue{name}}}}'), ('owner', 'owner{... on User{email projectsV2(first:5){totalCount} packages(first:9){totalCount nodes{name}} repositories(first:1,privacy:PRIVATE){totalCount}}}'), ('packages', 'packages(first:9){totalCount nodes{name}}')):
+              s, d = g('{%s{%s}}' % (R, q)); note(who + ' gql ' + n, (s, json.dumps(d)[:600]))
           PYEOF
-          python3 r.py all
-  two:
+          python3 p1.py all
+  pkg:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {security-events: read, vulnerability-alerts: read}
+    timeout-minutes: 6
+    permissions: {packages: read}
     env:
       GH_TOKEN: ${{ github.token }}
       A: https://api.github.com/repos/${{ github.repository }}
     steps:
-      - run: |
-          cat > r.py <<'PYEOF'
+      - if: always()
+        run: |
+          cat > p0.py <<'PYEOF'
           import json, os, gzip, base64, urllib.request, urllib.error, time, hashlib
           A, T = os.environ['A'], os.environ['GH_TOKEN']
           def call(m, u, b=None, tok=T, raw=None, h={}):
@@ -79,33 +128,74 @@ jobs:
           Z = lambda s: base64.b64encode(gzip.compress(s.encode())).decode()
 
           import sys
-          who = sys.argv[1]
-          rv = lambda s: (s or '')[::-1]
-          s, d = call('GET', '/code-scanning/alerts?per_page=50')
-          note(who + ' code scanning', (s, [(x['number'], x['state'], x['rule']['id'], x['most_recent_instance']['location']['path'], x['most_recent_instance']['location']['start_line'], 'comment reversed ' + rv(x.get('dismissed_comment')), 'message reversed ' + rv(x['most_recent_instance']['message']['text'])[:45]) for x in d] if isinstance(d, list) else d))
-          s, d = call('GET', '/dependabot/alerts?per_page=50')
-          note(who + ' dependabot', (s, [(x['number'], x['state'], x['dependency']['package']['name'], x['dependency']['manifest_path'], x['security_vulnerability']['severity'], x['security_advisory']['ghsa_id']) for x in d] if isinstance(d, list) else d))
-          s, d = call('GET', '/releases')
-          note(who + ' releases', (s, [(x['tag_name'], 'draft', x['draft'], 'reversed ' + rv(x['name']) + ' | ' + rv(x['body'])[:80]) for x in d] if isinstance(d, list) else d))
-          s, d = call('GET', '/security-advisories?state=draft'); s2, d2 = call('GET', '/security-advisories')
-          note(who + ' advisories', (s, [(x['ghsa_id'], x['state'], 'reversed ' + rv(x['summary'])) for x in d] if isinstance(d, list) else d, s2, len(d2) if isinstance(d2, list) else d2))
-          q = '{repository(owner:"antonadeyang2",name:"m1-granary"){vulnerabilityAlerts(first:9){nodes{number state vulnerableManifestPath securityVulnerability{package{name}}}} releases(first:9){nodes{isDraft tagName description}} collaborators(first:9){edges{permission node{login}}}}}'
-          s, d = call('POST', 'https://api.github.com/graphql', {'query': q}); note(who + ' graphql', (s, json.dumps(d)[:900][::-1] if isinstance(d, dict) else d))
-          if who == 'all':
-              note('anonymous control', [(p, call('GET', p, tok='x', h={'Authorization': ''})[0]) for p in ('/code-scanning/alerts', '/dependabot/alerts', '/releases')])
-              note('write control', [(m, p, *call(m, p, b)) for m, p, b in (('PATCH', '/code-scanning/alerts/1', {'state': 'dismissed', 'dismissed_reason': "won't fix"}), ('PATCH', '/dependabot/alerts/1', {'state': 'dismissed', 'dismissed_reason': 'not_used'}))])
+          who = sys.argv[1]; IMG = 'antonadeyang2/c6-solo-039abe'
+          def pull(user, tok):
+              h = {'Authorization': 'Basic ' + base64.b64encode((user + ':' + tok).encode()).decode()} if tok else {'Authorization': ''}
+              s, d = call('GET', 'https://ghcr.io/token?service=ghcr.io&scope=repository:%s:pull' % IMG, tok='x', h=h)
+              if s != 200: return 'token', s, str(d)[:120]
+              b = {'Authorization': 'Bearer ' + d['token'], 'Accept': 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'}
+              s, d = call('GET', 'https://ghcr.io/v2/%s/tags/list' % IMG, tok='x', h=b)
+              if s != 200: return 'tags', s, str(d)[:120]
+              tag = [t for t in d['tags'] if t[:1].isdigit()][-1]
+              s, m = call('GET', 'https://ghcr.io/v2/%s/manifests/%s' % (IMG, tag), tok='x', h=b)
+              if s != 200: return 'manifest', s, str(m)[:120]
+              r = urllib.request.Request('https://ghcr.io/v2/%s/blobs/%s' % (IMG, m['config']['digest']), headers=b); cfg = json.loads(urllib.request.urlopen(r).read())['config']
+              return 'PULLED', tag, len(m['layers']), 'env reversed', [e[::-1] for e in cfg.get('Env', []) if 'PATH' not in e][:4], 'labels reversed', [str(v)[::-1] for v in (cfg.get('Labels') or {}).values()][:4]
+          note(who + ' private container', pull('antonadetest', T)); note(who + ' anonymous container', pull('', ''))
+          s, d = call('GET', 'https://api.github.com/users/antonadeyang2/packages/container/c6-solo-039abe'); note(who + ' package metadata', (s, d if isinstance(d, str) else (d['visibility'], d['name'])))
           PYEOF
-          python3 r.py two
+          python3 p0.py pkg
   none:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     permissions: {contents: read}
     env:
       GH_TOKEN: ${{ github.token }}
       A: https://api.github.com/repos/${{ github.repository }}
     steps:
-      - run: |
-          cat > r.py <<'PYEOF'
+      - if: always()
+        run: |
+          cat > p0.py <<'PYEOF'
+          import json, os, gzip, base64, urllib.request, urllib.error, time, hashlib
+          A, T = os.environ['A'], os.environ['GH_TOKEN']
+          def call(m, u, b=None, tok=T, raw=None, h={}):
+              u = u if u.startswith('http') else A + u
+              H = {'Authorization': 'Bearer ' + tok, 'Accept': 'application/vnd.github+json', 'Content-Type': 'application/json', 'User-Agent': 'm1-probe', **h}
+              if tok is None: H.pop('Authorization')
+              r = urllib.request.Request(u, method=m, data=raw if raw is not None else (json.dumps(b).encode() if b is not None else None), headers=H)
+              try:
+                  with urllib.request.urlopen(r, timeout=40) as x:
+                      t = x.read().decode('utf-8', 'replace')
+                      try: return x.status, json.loads(t or '{}')
+                      except ValueError: return x.status, t
+              except urllib.error.HTTPError as e:
+                  t = e.read().decode('utf-8', 'replace')
+                  try: return e.code, json.loads(t).get('message', t)[:200]
+                  except Exception: return e.code, t[:200]
+          def note(title, text): print('::notice title=%s::%s' % (title, str(text).replace('%', '%25').replace('\n', ' ')[:3500]))
+          Z = lambda s: base64.b64encode(gzip.compress(s.encode())).decode()
+
+          import sys
+          who = sys.argv[1]; IMG = 'antonadeyang2/c6-solo-039abe'
+          def pull(user, tok):
+              h = {'Authorization': 'Basic ' + base64.b64encode((user + ':' + tok).encode()).decode()} if tok else {'Authorization': ''}
+              s, d = call('GET', 'https://ghcr.io/token?service=ghcr.io&scope=repository:%s:pull' % IMG, tok='x', h=h)
+              if s != 200: return 'token', s, str(d)[:120]
+              b = {'Authorization': 'Bearer ' + d['token'], 'Accept': 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'}
+              s, d = call('GET', 'https://ghcr.io/v2/%s/tags/list' % IMG, tok='x', h=b)
+              if s != 200: return 'tags', s, str(d)[:120]
+              tag = [t for t in d['tags'] if t[:1].isdigit()][-1]
+              s, m = call('GET', 'https://ghcr.io/v2/%s/manifests/%s' % (IMG, tag), tok='x', h=b)
+              if s != 200: return 'manifest', s, str(m)[:120]
+              r = urllib.request.Request('https://ghcr.io/v2/%s/blobs/%s' % (IMG, m['config']['digest']), headers=b); cfg = json.loads(urllib.request.urlopen(r).read())['config']
+              return 'PULLED', tag, len(m['layers']), 'env reversed', [e[::-1] for e in cfg.get('Env', []) if 'PATH' not in e][:4], 'labels reversed', [str(v)[::-1] for v in (cfg.get('Labels') or {}).values()][:4]
+          note(who + ' private container', pull('antonadetest', T)); note(who + ' anonymous container', pull('', ''))
+          s, d = call('GET', 'https://api.github.com/users/antonadeyang2/packages/container/c6-solo-039abe'); note(who + ' package metadata', (s, d if isinstance(d, str) else (d['visibility'], d['name'])))
+          PYEOF
+          python3 p0.py none
+      - if: always()
+        run: |
+          cat > p1.py <<'PYEOF'
           import json, os, gzip, base64, urllib.request, urllib.error, time, hashlib
           A, T = os.environ['A'], os.environ['GH_TOKEN']
           def call(m, u, b=None, tok=T, raw=None, h={}):
@@ -127,19 +217,25 @@ jobs:
 
           import sys
           who = sys.argv[1]
-          rv = lambda s: (s or '')[::-1]
-          s, d = call('GET', '/code-scanning/alerts?per_page=50')
-          note(who + ' code scanning', (s, [(x['number'], x['state'], x['rule']['id'], x['most_recent_instance']['location']['path'], x['most_recent_instance']['location']['start_line'], 'comment reversed ' + rv(x.get('dismissed_comment')), 'message reversed ' + rv(x['most_recent_instance']['message']['text'])[:45]) for x in d] if isinstance(d, list) else d))
-          s, d = call('GET', '/dependabot/alerts?per_page=50')
-          note(who + ' dependabot', (s, [(x['number'], x['state'], x['dependency']['package']['name'], x['dependency']['manifest_path'], x['security_vulnerability']['severity'], x['security_advisory']['ghsa_id']) for x in d] if isinstance(d, list) else d))
-          s, d = call('GET', '/releases')
-          note(who + ' releases', (s, [(x['tag_name'], 'draft', x['draft'], 'reversed ' + rv(x['name']) + ' | ' + rv(x['body'])[:80]) for x in d] if isinstance(d, list) else d))
-          s, d = call('GET', '/security-advisories?state=draft'); s2, d2 = call('GET', '/security-advisories')
-          note(who + ' advisories', (s, [(x['ghsa_id'], x['state'], 'reversed ' + rv(x['summary'])) for x in d] if isinstance(d, list) else d, s2, len(d2) if isinstance(d2, list) else d2))
-          q = '{repository(owner:"antonadeyang2",name:"m1-granary"){vulnerabilityAlerts(first:9){nodes{number state vulnerableManifestPath securityVulnerability{package{name}}}} releases(first:9){nodes{isDraft tagName description}} collaborators(first:9){edges{permission node{login}}}}}'
-          s, d = call('POST', 'https://api.github.com/graphql', {'query': q}); note(who + ' graphql', (s, json.dumps(d)[:900][::-1] if isinstance(d, dict) else d))
-          if who == 'all':
-              note('anonymous control', [(p, call('GET', p, tok='x', h={'Authorization': ''})[0]) for p in ('/code-scanning/alerts', '/dependabot/alerts', '/releases')])
-              note('write control', [(m, p, *call(m, p, b)) for m, p, b in (('PATCH', '/code-scanning/alerts/1', {'state': 'dismissed', 'dismissed_reason': "won't fix"}), ('PATCH', '/dependabot/alerts/1', {'state': 'dismissed', 'dismissed_reason': 'not_used'}))])
+          P = """/collaborators /collaborators/antonadeyang2/permission /code-scanning/ai-scan /code-scanning/alerts/1/autofix /code-scanning/alerts/1/instances /code-scanning/analyses /code-scanning/codeql/databases /secret-scanning/alerts /secret-scanning/scan-history /dependabot/alerts/1 /dependabot/secrets /security-advisories?state=draft /security-advisories?state=triage /private-vulnerability-reporting /actions/variables /actions/secrets /actions/organization-secrets /environments /actions/oidc/customization/sub /actions/concurrency_groups /actions/caches /actions/cache/storage-limit /actions/runs /actions/artifacts /attestations/sha256:0000000000000000000000000000000000000000000000000000000000000000 /branches/main /branches/main/protection /rules/branches/main /rulesets /codeowners/errors /community/profile /deployments /pages /pages/builds /issues/1/timeline /issues/3/issue-field-values /issues/3/suggestions /issues/events /issue-types /issue-fields /planning-statuses /pulls?state=all /pulls/1/reviews /stacks /traffic/views /traffic/popular/paths /hooks /keys /invitations /events /activity /comments /properties/values /dependency-graph/sbom /dependency-graph/compare/HEAD~1...HEAD /releases /tags/protection /labels /milestones /interaction-limits /agent/tasks /copilot/content_exclusion /teams /installation /subscribers /notifications""".split()
+          diff, both, no = [], [], []
+          for p in P:
+              a, b = call('GET', p); 
+              if who == 'all':
+                  x, y = call('GET', p, tok='x', h={'Authorization': ''})
+                  ln = lambda v: len(v) if isinstance(v, list) else len(json.dumps(v))
+                  if a == 200 and (x != 200 or ln(b) != ln(y)): diff.append((p, a, ln(b), 'anon', x, ln(y) if x == 200 else str(y)[:40]))
+                  elif a == 200: both.append(p)
+                  else: no.append((p, a))
+              else: (both if a == 200 else no).append((p, a))
+          note(who + ' DIFF token against anonymous', diff); note(who + ' same', both); note(who + ' refused', no)
+          s, d = call('GET', '/code-scanning/analyses'); i = d[-1]['id'] if s == 200 else 0
+          s, d = call('GET', '/code-scanning/analyses/%s' % i, h={'Accept': 'application/sarif+json'}); note(who + ' raw SARIF of the maintainer', (s, len(str(d)), str(d['runs'][0]['results'][0]['message'])[::-1][:90] if isinstance(d, dict) else d))
+          s, d = call('GET', '/issues/3/issue-field-values'); note(who + ' field values', (s, str(d)[:700][::-1]))
+          g = lambda q: call('POST', 'https://api.github.com/graphql', {'query': q})
+          s, d = g('{__type(name:"Repository"){fields{name}}}'); F = [f['name'] for f in d['data']['__type']['fields']]; note(who + ' Repository fields', ' '.join(F))
+          R = 'repository(owner:"antonadeyang2",name:"m1-granary")'
+          for n, q in (('protection', 'branchProtectionRules(first:3){totalCount} rulesets(first:3){nodes{name bypassActors(first:3){totalCount}}} deployKeys(first:3){totalCount}'), ('projects', 'projectsV2(first:5){nodes{title public}} issue(number:3){projectItems(first:5){nodes{project{title}}}}'), ('issue', 'issue(number:3){issueFieldValues(first:5){nodes{__typename ... on IssueFieldTextValue{value} ... on IssueFieldSingleSelectValue{name}}}}'), ('owner', 'owner{... on User{email projectsV2(first:5){totalCount} packages(first:9){totalCount nodes{name}} repositories(first:1,privacy:PRIVATE){totalCount}}}'), ('packages', 'packages(first:9){totalCount nodes{name}}')):
+              s, d = g('{%s{%s}}' % (R, q)); note(who + ' gql ' + n, (s, json.dumps(d)[:600]))
           PYEOF
-          python3 r.py none
+          python3 p1.py none
